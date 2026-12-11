@@ -1,0 +1,10 @@
+{
+  "name": "tigr-cbor",
+  "description": "CBOR (RFC 8949) encoder and decoder over byte lists with deterministic encoding and bounded depth and sizes.",
+  "latest": "",
+  "versions": {},
+  "imports": [
+    "tigr_cbor"
+  ],
+  "verified_targets": []
+}
