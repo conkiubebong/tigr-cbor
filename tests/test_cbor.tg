@@ -1,0 +1,193 @@
+﻿# Known-answer tests for tigr-cbor beyond RFC 8949 Appendix A (tests/test_appendix_a.tg).
+#   daomai run --path . --path ../tigr-binformat tests/test_cbor.tg
+import sys
+import tigr_cbor as cbor
+import tigr_binformat as bf
+
+
+class T:
+    passed: int
+    failed: int
+
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failed = 0
+
+    def eq_str(self, name: str, got: str, want: str) -> None:
+        if got == want:
+            self.passed += 1
+        else:
+            self.failed += 1
+            print("FAIL " + name + " got=" + got + " want=" + want)
+
+    def eq_int(self, name: str, got: int, want: int) -> None:
+        if got == want:
+            self.passed += 1
+        else:
+            self.failed += 1
+            print("FAIL " + name + " got=" + str(got) + " want=" + str(want))
+
+
+t: T = T()
+
+
+def enc(v: bf.Value, sort: int = 0, shortest: bool = True) -> str:
+    r: cbor.CborEncoded = cbor.cbor_encode(v, sort, shortest)
+    if r.err != 0:
+        return "ERR" + str(r.err)
+    return bf.bytes_to_hex(r.data)
+
+
+def dec(h: str, canonical: bool = False, dups: bool = False, strict: bool = True) -> str:
+    r: cbor.CborDecoded = cbor.cbor_decode(bf.hex_to_bytes(h), 128, 16777216, 268435456, strict, canonical, dups)
+    if r.err != 0:
+        return "ERR" + str(r.err)
+    return bf.value_to_text(r.value)
+
+
+def val(text: str) -> bf.Value:
+    return bf.value_from_text(text).value
+
+
+def nested(major_byte: int, n: int) -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < n:
+        out.append(major_byte)
+        i += 1
+    out.append(0)
+    return out
+
+
+# --- integers and heads -----------------------------------------------------------------------
+t.eq_str("0", enc(val("i0")), "00")
+t.eq_str("23", enc(val("i23")), "17")
+t.eq_str("24", enc(val("i24")), "1818")
+t.eq_str("255", enc(val("i255")), "18ff")
+t.eq_str("256", enc(val("i256")), "190100")
+t.eq_str("65535", enc(val("i65535")), "19ffff")
+t.eq_str("65536", enc(val("i65536")), "1a00010000")
+t.eq_str("2^32-1", enc(val("i4294967295")), "1affffffff")
+t.eq_str("2^32", enc(val("i4294967296")), "1b0000000100000000")
+t.eq_str("2^64-1", enc(val("u18446744073709551615")), "1bffffffffffffffff")
+t.eq_str("-1", enc(val("i-1")), "20")
+t.eq_str("-24", enc(val("i-24")), "37")
+t.eq_str("-25", enc(val("i-25")), "3818")
+t.eq_str("-2^63", enc(val("i-9223372036854775808")), "3b7fffffffffffffff")
+t.eq_str("-2^63-1", enc(val("m9223372036854775808")), "3b8000000000000000")
+t.eq_str("-2^64", enc(val("m18446744073709551615")), "3bffffffffffffffff")
+
+# --- floats: preferred serialisation and the shortest-float switch -------------------------------------
+t.eq_str("1.0 -> f16", enc(val("d3ff0000000000000")), "f93c00")
+t.eq_str("65504 -> f16", enc(val("d40effc0000000000")), "f97bff")
+t.eq_str("5.96e-8 -> f16", enc(val("d3e70000000000000")), "f90001")
+t.eq_str("100000.0 -> f32", enc(val("d40f86a0000000000")), "fa47c35000")
+t.eq_str("1.1 -> f64", enc(val("d3ff199999999999a")), "fb3ff199999999999a")
+t.eq_str("inf -> f16", enc(val("d7ff0000000000000")), "f97c00")
+t.eq_str("-inf -> f16", enc(val("dfff0000000000000")), "f9fc00")
+t.eq_str("NaN -> f16 7e00", enc(val("d7ff8000000000000")), "f97e00")
+t.eq_str("-0.0 -> f16", enc(val("d8000000000000000")), "f98000")
+t.eq_str("NaN payload stays f64", enc(val("d7ff8000000000001")), "fb7ff8000000000001")
+t.eq_str("f32 value shortens", enc(val("f3fc00000")), "f93e00")
+t.eq_str("f64 kept when not shortest", enc(val("d3ff0000000000000"), 0, False), "fb3ff0000000000000")
+t.eq_str("f32 kept when not shortest", enc(val("f3f800000"), 0, False), "fa3f800000")
+
+# --- strings, containers, tags, simple -----------------------------------------------------------------
+t.eq_str("text", enc(val("s617364")), "63617364")
+t.eq_str("text with NUL", enc(val("s0061")), "620061")
+t.eq_str("bytes", enc(val("b01ff")), "4201ff")
+t.eq_str("empty", enc(val("A0")) + enc(val("M0")) + enc(val("s")) + enc(val("b")), "80" + "a0" + "60" + "40")
+t.eq_str("tag 1", enc(val("X1 i1363896240")), "c11a514b67b0")
+t.eq_str("tag max", enc(val("X18446744073709551615 N")), "dbfffffffffffffffff6")
+t.eq_str("simple 16", enc(val("P16")), "f0")
+t.eq_str("simple 255", enc(val("P255")), "f8ff")
+t.eq_str("undefined", enc(val("P23")), "f7")
+t.eq_str("simple 22 is not allowed", enc(bf.v_simple(22)), "ERR7")
+t.eq_str("simple 24 not allowed", enc(bf.v_simple(24)), "ERR7")
+t.eq_str("ext has no form", enc(bf.v_ext(1, [])), "ERR7")
+
+# --- map ordering (RFC 8949 4.2.1 and RFC 7049 3.9) ---------------------------------------------------------
+unsorted: bf.Value = val("M5 s6161 i1 i10 i2 i-1 i3 s61 i4 i100 i5")
+t.eq_str("insertion order kept", enc(unsorted), "a5" + "626161" + "01" + "0a" + "02" + "20" + "03" + "6161" + "04" + "1864" + "05")
+t.eq_str("core deterministic order", enc(unsorted, cbor.SORT_CORE), "a5" + "0a02" + "1864" + "05" + "20" + "03" + "616104" + "62616101")
+t.eq_str("length-first order", enc(unsorted, cbor.SORT_LEN_FIRST), "a5" + "0a02" + "20" + "03" + "1864" + "05" + "616104" + "62616101")
+t.eq_str("RFC 8949 A: {1:2,3:4}", enc(val("M2 i3 i4 i1 i2"), cbor.SORT_CORE), "a201020304")
+
+# --- decoding well-formed items ------------------------------------------------------------------------------
+t.eq_str("indefinite bytes", dec("5f42010243030405ff"), "b0102030405")
+t.eq_str("indefinite text", dec("7f657374726561646d696e67ff"), "s73747265616d696e67")
+t.eq_str("indefinite array", dec("9f018202039f0405ffff"), "A3 i1 A2 i2 i3 A2 i4 i5")
+t.eq_str("indefinite map", dec("bf61610161629f0203ffff"), "M2 s61 i1 s62 A2 i2 i3")
+t.eq_str("empty indefinite", dec("9fff") + dec("5fff") + dec("bfff"), "A0b" + "M0")
+t.eq_str("non-shortest int accepted", dec("1800") + dec("190000") + dec("1b0000000000000001"), "i0i0i1")
+t.eq_str("half float widened", dec("f93e00"), "d3ff8000000000000")
+t.eq_str("f32 widened", dec("fa47c35000"), "d40f86a0000000000")
+t.eq_str("negative bignum range", dec("3bffffffffffffffff"), "m18446744073709551615")
+t.eq_str("tag keeps content", dec("c249010000000000000000"), "X2 b010000000000000000")
+t.eq_str("tag chain", dec("c1c2c300"), "X1 X2 X3 i0")
+t.eq_str("simple values", dec("f0") + dec("f8ff") + dec("f4") + dec("f5") + dec("f6") + dec("f7"), "P16P255FTNP23")
+
+# --- errors ---------------------------------------------------------------------------------------------------------
+t.eq_str("empty", dec(""), "ERR1")
+t.eq_str("truncated head", dec("19ff"), "ERR1")
+t.eq_str("truncated string", dec("6361"), "ERR1")
+t.eq_str("trailing", dec("0000"), "ERR6")
+t.eq_str("reserved ai 28", dec("1c"), "ERR2")
+t.eq_str("reserved ai 29", dec("5d"), "ERR2")
+t.eq_str("reserved ai 30", dec("fe"), "ERR2")
+t.eq_str("stray break", dec("ff"), "ERR2")
+t.eq_str("break in definite array", dec("82 01ff".replace(" ", "")), "ERR2")
+t.eq_str("indefinite uint", dec("1f"), "ERR2")
+t.eq_str("indefinite tag", dec("df"), "ERR2")
+t.eq_str("simple below 32 in two bytes", dec("f818"), "ERR2")
+t.eq_str("chunk of wrong major", dec("5f6161ff"), "ERR2")
+t.eq_str("nested indefinite chunk", dec("5f5fffff"), "ERR2")
+t.eq_str("missing break", dec("9f01"), "ERR1")
+t.eq_str("huge array count", dec("9bffffffffffffffff"), "ERR5")
+t.eq_str("array count over input", dec("9a00ffffff"), "ERR1")
+t.eq_str("map count over input", dec("ba00ffffff"), "ERR1")
+t.eq_str("huge byte string", dec("5bffffffffffffffff"), "ERR5")
+t.eq_str("byte string over input", dec("5a00ffffff01"), "ERR1")
+t.eq_str("invalid UTF-8", dec("61ff"), "ERR4")
+t.eq_str("invalid UTF-8 in chunk", dec("7f61ffff"), "ERR4")
+t.eq_str("invalid UTF-8 allowed on request", dec("61ff", False, False, False), "sff")
+t.eq_str("overlong UTF-8 rejected", dec("62c0af"), "ERR4")
+t.eq_str("surrogate rejected", dec("63eda080"), "ERR4")
+
+# --- nesting limits -------------------------------------------------------------------------------------------------------
+t.eq_int("128 nested arrays ok", cbor.cbor_decode(nested(129, 128)).err, 0)
+t.eq_int("129 nested arrays rejected", cbor.cbor_decode(nested(129, 129)).err, cbor.ERR_DEPTH)
+t.eq_int("nested maps limited", cbor.cbor_decode(nested(161, 300)).err, cbor.ERR_DEPTH)
+t.eq_int("nested tags limited", cbor.cbor_decode(nested(193, 300)).err, cbor.ERR_DEPTH)
+t.eq_int("nested indefinite limited", cbor.cbor_decode(nested(159, 300)).err, cbor.ERR_DEPTH)
+t.eq_int("depth configurable", cbor.cbor_decode(nested(129, 300), 400).err, 0)
+t.eq_int("input over max_bytes", cbor.cbor_decode(bf.hex_to_bytes("0000"), 128, 100, 1).err, cbor.ERR_LIMIT)
+t.eq_int("max_items", cbor.cbor_decode(bf.hex_to_bytes("83010203"), 128, 2).err, cbor.ERR_LIMIT)
+
+# --- canonical (deterministic) validation and duplicate keys ------------------------------------------------------------------
+t.eq_str("canonical accepts sorted", dec("a201020304", True), "M2 i1 i2 i3 i4")
+t.eq_str("canonical rejects unsorted", dec("a203040102", True), "ERR9")
+t.eq_str("canonical rejects duplicate key", dec("a201020102", True), "ERR9")
+t.eq_str("canonical rejects non-shortest int", dec("1800", True), "ERR9")
+t.eq_str("canonical rejects non-shortest length", dec("5800", True), "ERR9")
+t.eq_str("canonical rejects indefinite", dec("9fff", True), "ERR9")
+t.eq_str("canonical rejects f32 that fits f16", dec("fa3fc00000", True), "ERR9")
+t.eq_str("canonical rejects f64 that fits f32", dec("fb3ff8000000000000", True), "ERR9")
+t.eq_str("canonical accepts f16", dec("f93e00", True), "d3ff8000000000000")
+t.eq_str("duplicates allowed by default", dec("a201020102"), "M2 i1 i2 i1 i2")
+t.eq_str("duplicates rejected on request", dec("a201020102", False, True), "ERR8")
+t.eq_str("duplicates in indefinite map rejected", dec("bf01020102ff", False, True), "ERR8")
+t.eq_str("different keys fine", dec("a201020202", False, True), "M2 i1 i2 i2 i2")
+t.eq_str("encode then canonical decode", enc(val("M3 s6161 i1 i2 i3 s61 i4"), cbor.SORT_CORE), "a3" + "0203" + "616104" + "62616101")
+rtv: cbor.CborDecoded = cbor.cbor_decode(bf.hex_to_bytes("a3020361610462616101"), 128, 16777216, 268435456, True, True)
+t.eq_int("deterministic output validates as canonical", rtv.err, 0)
+lf: cbor.CborDecoded = cbor.cbor_decode(bf.hex_to_bytes("a5" + "0a02" + "2003" + "186405" + "616104" + "62616101"), 128, 16777216, 268435456, True, True, False, cbor.SORT_LEN_FIRST)
+t.eq_int("length-first order validates with sort=SORT_LEN_FIRST", lf.err, 0)
+
+# --- prefix decoding ---------------------------------------------------------------------------------------------------------------
+pre: cbor.CborDecoded = cbor.cbor_decode_prefix(bf.hex_to_bytes("ff1864f6"), 1)
+t.eq_int("prefix consumed", pre.consumed, 2)
+
+print("tigr-cbor: passed=" + str(t.passed) + " failed=" + str(t.failed))
+if t.failed != 0:
+    sys.exit(1)

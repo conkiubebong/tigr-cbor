@@ -1,0 +1,13 @@
+﻿Libraries used by the differential harness (not part of the released module; nothing is copied into it).
+
+Rust (tests/diff/rust, Cargo.lock pins the versions)
+  ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2   Apache-2.0   https://github.com/enarx/ciborium
+  half 2.7.1 (dependency of ciborium-ll)                  MIT OR Apache-2.0
+Go (tests/diff/go, go.sum pins the versions)
+  github.com/fxamacker/cbor/v2 v2.10.0                    MIT         https://github.com/fxamacker/cbor
+  github.com/x448/float16 v0.8.4 (dependency)             MIT
+Specification
+  RFC 8949 (CBOR). tests/rfc8949_appendix_a.tsv holds the hexadecimal items of Appendix A, with the
+  "roundtrip" flag from https://github.com/cbor/test-vectors (appendix_a.json); only facts of the RFC.
+
+Licenses were read from the crates' Cargo.toml / LICENSE files in the local cargo and Go module caches.

@@ -1,0 +1,418 @@
+﻿"""Case generator for the CBOR differential harness.
+
+Run: daomai run --path <tigr-cbor> --path <tigr-binformat> gen.tg <workdir>
+
+Writes into <workdir> (which must exist):
+  cases.txt      NOTATION <TAB> PREFERRED_HEX <TAB> CORE_HEX      (hex is '-' when Tigr cannot encode)
+  cases_len.txt  NOTATION <TAB> LENFIRST_HEX
+  edge.txt       one input hex per line (valid, mutated, malformed, truncated)
+  edge_utf8.txt  one input hex per line, text strings with valid and invalid UTF-8
+Everything is deterministic (xorshift64*), so reruns give identical files.
+"""
+
+import fs
+import sys
+import tigr_binformat as bf
+import tigr_cbor as cb
+
+
+class Rng:
+    s: int
+
+    def __init__(self, seed: int) -> None:
+        self.s = seed
+
+    def next(self) -> int:
+        x: int = self.s
+        x = x ^ bf.shr64_logical(x, 12)
+        x = x ^ bf.shl64(x, 25)
+        x = x ^ bf.shr64_logical(x, 27)
+        self.s = x
+        return bf.wrap_mul64(x, 2685821657736338717)
+
+    def below(self, n: int) -> int:
+        return bf.shr64_logical(self.next(), 11) % n
+
+
+INT_EDGES: list[str] = [
+    "i0", "i1", "i23", "i24", "i25", "i255", "i256", "i257", "i65535", "i65536", "i4294967295", "i4294967296",
+    "i9223372036854775807", "u9223372036854775808", "u9223372036854775809", "u18446744073709551615",
+    "i-1", "i-23", "i-24", "i-25", "i-256", "i-257", "i-65536", "i-65537", "i-4294967296", "i-4294967297",
+    "i-9223372036854775807", "i-9223372036854775808", "m9223372036854775808", "m9223372036854775809",
+    "m18446744073709551614", "m18446744073709551615",
+]
+
+FLOAT_EDGES: list[str] = [
+    "d0000000000000000", "d8000000000000000", "d3ff0000000000000", "d3ff8000000000000", "dbff0000000000000",
+    "d40effc0000000000", "d3e70000000000000", "d3f10000000000000", "d40f86a0000000000", "d47efffffe0000000",
+    "d3ff199999999999a", "d7e37e43c8800759c", "d7ff0000000000000", "dfff0000000000000", "d7ff8000000000000",
+    "d7ff8000000000001", "d7ff0000000000001", "dfff8000000000000", "d7ff8000020000000", "d7ff8040000000000",
+    "d0000000000000001", "d000fffffffffffff", "d3f0ff80000000000", "d7fefffffffffffff", "d0010000000000000",
+    "d3ff0000000000001", "d4010000000000000",
+]
+
+TAG_EDGES: list[int] = [0, 1, 2, 3, 4, 5, 23, 24, 25, 32, 55799, 4294967295, 4294967296, 9223372036854775807, -9223372036854775807 - 1, -1]
+
+
+def parse(n: str) -> bf.Value:
+    return bf.value_from_text(n).value
+
+
+def hexof(e: cb.CborEncoded) -> str:
+    if e.err != 0:
+        return "-"
+    return bf.bytes_to_hex(e.data)
+
+
+class Gen:
+    rng: Rng
+
+    def __init__(self, seed: int) -> None:
+        self.rng = Rng(seed)
+
+    def rint(self) -> bf.Value:
+        r: int = self.rng.below(10)
+        if r < 3:
+            return parse(INT_EDGES[self.rng.below(len(INT_EDGES))])
+        bits: int = self.rng.next()
+        mag: int = bf.shr64_logical(bits, self.rng.below(64))
+        t: int = self.rng.below(3)
+        if t == 0:
+            return bf.v_uint(mag)
+        if t == 1:
+            return bf.v_negbig(mag)
+        return bf.v_int(mag & 4611686018427387903)
+
+    def rfloat(self) -> bf.Value:
+        r: int = self.rng.below(10)
+        if r < 4:
+            return parse(FLOAT_EDGES[self.rng.below(len(FLOAT_EDGES))])
+        if r < 6:
+            return bf.v_f64_bits(bf.f16_to_f64_bits(self.rng.below(65536)))
+        if r < 8:
+            return bf.v_f64_bits(bf.f32_to_f64_bits(self.rng.below(4294967296)))
+        return bf.v_f64_bits(self.rng.next())
+
+    def rtext_bytes(self, n: int) -> list[int]:
+        parts: list[str] = []
+        i: int = 0
+        while i < n:
+            k: int = self.rng.below(6)
+            cp: int = 0
+            if k <= 2:
+                cp = self.rng.below(128)
+            elif k == 3:
+                cp = 128 + self.rng.below(1920)
+            elif k == 4:
+                cp = 2048 + self.rng.below(63488)
+                if cp >= 55296 and cp <= 57343:
+                    cp = 65
+            else:
+                cp = 65536 + self.rng.below(1048576)
+            parts.append(chr(cp))
+            i += 1
+        return bf.utf8_encode("".join(parts))
+
+    def rlen(self) -> int:
+        r: int = self.rng.below(8)
+        if r == 0:
+            return 0
+        if r == 1:
+            bounds: list[int] = [1, 22, 23, 24, 25, 31, 32, 255, 256, 257]
+            return bounds[self.rng.below(len(bounds))]
+        return self.rng.below(12)
+
+    def rbytes(self, n: int) -> list[int]:
+        out: list[int] = []
+        i: int = 0
+        while i < n:
+            out.append(self.rng.below(256))
+            i += 1
+        return out
+
+    def leaf(self) -> bf.Value:
+        k: int = self.rng.below(12)
+        if k == 0:
+            return bf.v_nil()
+        if k == 1:
+            return bf.v_bool(self.rng.below(2) == 1)
+        if k <= 4:
+            return self.rint()
+        if k <= 6:
+            return self.rfloat()
+        if k <= 8:
+            return bf.v_str_bytes(self.rtext_bytes(self.rlen()))
+        if k <= 10:
+            return bf.v_bytes(self.rbytes(self.rlen()))
+        s: int = self.rng.below(236)
+        if s >= 20:
+            s += 24
+        if s == 23 or s < 20:
+            return bf.v_simple(s)
+        return bf.v_simple(s)
+
+    def key(self) -> bf.Value:
+        r: int = self.rng.below(10)
+        if r < 5:
+            return bf.v_str_bytes(self.rtext_bytes(self.rng.below(8)))
+        if r < 8:
+            return self.rint()
+        if r == 8:
+            return bf.v_bytes(self.rbytes(self.rng.below(5)))
+        return self.value(2)
+
+    def value(self, depth: int) -> bf.Value:
+        r: int = self.rng.below(10)
+        if depth <= 0 or r < 5:
+            return self.leaf()
+        if r < 7:
+            a: bf.Value = bf.v_array()
+            n: int = self.rng.below(6)
+            i: int = 0
+            while i < n:
+                item: bf.Value = self.value(depth - 1)
+                bf.array_push(a, item)
+                i += 1
+            return a
+        if r < 9:
+            m: bf.Value = bf.v_map()
+            n2: int = self.rng.below(6)
+            j: int = 0
+            while j < n2:
+                k: bf.Value = self.key()
+                x: bf.Value = self.value(depth - 1)
+                bf.map_put(m, k, x)
+                j += 1
+            return m
+        tag: int = self.rng.next()
+        if self.rng.below(2) == 0:
+            tag = TAG_EDGES[self.rng.below(len(TAG_EDGES))]
+        content: bf.Value = self.value(depth - 1)
+        return bf.v_tag(tag, content)
+
+
+def emit(v: bf.Value, lines: list[str], lenlines: list[str], hexes: list[str]) -> None:
+    n: str = bf.value_to_text(v)
+    a: str = hexof(cb.cbor_encode(v, cb.SORT_NONE))
+    b: str = hexof(cb.cbor_encode(v, cb.SORT_CORE))
+    c: str = hexof(cb.cbor_encode(v, cb.SORT_LEN_FIRST))
+    lines.append(n + "\t" + a + "\t" + b)
+    lenlines.append(n + "\t" + c)
+    if a != "-":
+        hexes.append(a)
+
+
+def emit_text(n: str, lines: list[str], lenlines: list[str], hexes: list[str]) -> None:
+    emit(parse(n), lines, lenlines, hexes)
+
+
+def seq_array(n: int, lines: list[str], lenlines: list[str], hexes: list[str]) -> None:
+    a: bf.Value = bf.v_array()
+    i: int = 0
+    while i < n:
+        bf.array_push(a, bf.v_int(i))
+        i += 1
+    emit(a, lines, lenlines, hexes)
+
+
+def seq_map(n: int, reverse: bool, lines: list[str], lenlines: list[str], hexes: list[str]) -> None:
+    m: bf.Value = bf.v_map()
+    i: int = 0
+    while i < n:
+        k: int = i
+        if reverse:
+            k = n - 1 - i
+        bf.map_put(m, bf.v_int(k), bf.v_bool(i % 2 == 0))
+        i += 1
+    emit(m, lines, lenlines, hexes)
+
+
+def build_cases(lines: list[str], lenlines: list[str], hexes: list[str]) -> None:
+    for n in INT_EDGES:
+        emit_text(n, lines, lenlines, hexes)
+    for n2 in FLOAT_EDGES:
+        emit_text(n2, lines, lenlines, hexes)
+    for h in [1, 1023, 1024, 31743, 32768, 32769, 64511, 31744, 32256, 31745, 64512, 65024, 15360]:
+        emit(bf.v_f64_bits(bf.f16_to_f64_bits(h)), lines, lenlines, hexes)
+    for w in [1, 8388607, 8388608, 2139095039, 2139095040, 2143289344, 2143289345, 4286578688, 1065353217, 2147483648, 3212836864]:
+        emit(bf.v_f64_bits(bf.f32_to_f64_bits(w)), lines, lenlines, hexes)
+    for n3 in ["N", "T", "F", "P0", "P16", "P19", "P23", "P32", "P255", "A0", "M0", "s", "b", "i0"]:
+        emit_text(n3, lines, lenlines, hexes)
+    # strings and byte strings at header boundaries, with NUL and multibyte text
+    g0: Gen = Gen(1)
+    for ln in [0, 1, 23, 24, 25, 255, 256, 257, 65535, 65536]:
+        emit(bf.v_bytes(g0.rbytes(ln)), lines, lenlines, hexes)
+        emit(bf.v_str_bytes(g0.rtext_bytes(ln)), lines, lenlines, hexes)
+        emit(bf.v_str_bytes(bf.utf8_encode("a" * ln)), lines, lenlines, hexes)
+    emit_text("s00", lines, lenlines, hexes)
+    emit_text("s61006200", lines, lenlines, hexes)
+    emit_text("sc3a9e282acf09f9880", lines, lenlines, hexes)
+    emit_text("sf48fbfbfefbfbf", lines, lenlines, hexes)
+    for cnt in [0, 1, 23, 24, 25, 255, 256, 257]:
+        seq_array(cnt, lines, lenlines, hexes)
+        seq_map(cnt, False, lines, lenlines, hexes)
+        seq_map(cnt, True, lines, lenlines, hexes)
+    # tags
+    for t in TAG_EDGES:
+        emit(bf.v_tag(t, bf.v_int(1)), lines, lenlines, hexes)
+        emit(bf.v_tag(t, bf.v_str("x")), lines, lenlines, hexes)
+    emit_text("X2 b010000000000000000", lines, lenlines, hexes)
+    emit_text("X3 b010000000000000000", lines, lenlines, hexes)
+    emit_text("X0 s323031332d30332d32315432303a30343a30305a", lines, lenlines, hexes)
+    emit_text("X1 d41d452d9ec200000", lines, lenlines, hexes)
+    emit_text("X55799 A1 X1 X2 X3 i7", lines, lenlines, hexes)
+    emit_text("X18446744073709551615 N", lines, lenlines, hexes)
+    # maps whose insertion order differs from the deterministic order
+    emit_text("M3 s6262 i1 s61 i2 i10 i3", lines, lenlines, hexes)
+    emit_text("M4 s616161 i1 s62 i2 s6161 i3 s7a i4", lines, lenlines, hexes)
+    emit_text("M4 i-1 i1 i1000 i2 i10 i3 i-100 i4", lines, lenlines, hexes)
+    emit_text("M4 A1 i1 s6161 i2 i255 i3 b00 i4", lines, lenlines, hexes)
+    emit_text("M5 T i1 F i2 N i3 d3ff0000000000000 i4 A0 i5", lines, lenlines, hexes)
+    emit_text("M2 i1 i1 i1 i2", lines, lenlines, hexes)
+    emit_text("M2 s61 A1 M1 s62 i1 s60 M0", lines, lenlines, hexes)
+    # deep nesting inside the limit
+    parts: list[str] = []
+    k: int = 0
+    while k < 20:
+        parts.append("A1")
+        k += 1
+    parts.append("i1")
+    emit_text(" ".join(parts), lines, lenlines, hexes)
+    # random trees
+    g: Gen = Gen(20260101)
+    c: int = 0
+    while c < 3800:
+        depth: int = 1 + (c % 4)
+        v: bf.Value = g.value(depth)
+        emit(v, lines, lenlines, hexes)
+        c += 1
+
+
+def mutations(h: str, g: Gen, edge: list[str], trunc_budget: list[int]) -> None:
+    data: list[int] = bf.hex_to_bytes(h)
+    n: int = len(data)
+    if n == 0:
+        return
+    # one flipped byte
+    pos: int = g.rng.below(n)
+    flipped: list[int] = []
+    i: int = 0
+    while i < n:
+        flipped.append(data[i])
+        i += 1
+    flipped[pos] = flipped[pos] ^ (1 + g.rng.below(255))
+    edge.append(bf.bytes_to_hex(flipped))
+    # one inserted trailing byte
+    edge.append(h + "00")
+
+
+def truncations(h: str, edge: list[str]) -> None:
+    n: int = len(h) // 2
+    k: int = 0
+    while k < n:
+        edge.append(h[0:k * 2])
+        k += 1
+
+
+HAND: list[str] = [
+    "", "00", "1800", "1801", "1817", "1818", "190000", "1900ff", "190100", "1a00000000", "1a0000ffff", "1a00010000",
+    "1b0000000000000000", "1b00000000ffffffff", "1b0000000100000000", "1bffffffffffffffff", "3800", "3917ff", "3bffffffffffffffff",
+    "1c", "1d", "1e", "1f", "3c", "3d", "3e", "3f", "5c", "5d", "5e", "7c", "7d", "7e", "9c", "9d", "9e", "bc", "bd", "be",
+    "dc", "dd", "de", "df", "fc", "fd", "fe", "5f", "5fff", "5f4161ff", "5f41614162ff", "5f6161ff", "5f5f4161ffff", "5f4161",
+    "5f4161ff00", "7f", "7fff", "7f6161ff", "7f616162 6262ff", "7f4161ff", "7f7f6161ffff", "7f61c361a9ff", "7f6161", "9f", "9fff", "9f01ff",
+    "9f0102", "9f9f01ffff", "9f8101ff", "9f81ff", "bf", "bfff", "bf0102ff", "bf01ff", "bf6161ff", "bf616101", "bf61610102ff", "bf6161bf0102ffff",
+    "81ff", "8101", "82ff", "a1ff", "a101ff", "a1ff01", "ff", "fe", "f0", "f3", "f4", "f5", "f6", "f7", "f8", "f800", "f81f", "f820", "f8ff", "f8ff00",
+    "e0", "ef", "f8", "f9", "f900", "f97c00", "f97e00", "f97c01", "f9fc00", "f98000", "fa", "fa7f800000", "fa7fc00000", "fa7f800001", "fb7ff8000000000000",
+    "fb7ff0000000000001", "fb3ff0000000000000", "fb", "fb3ff00000", "c0", "c1", "c200", "c24100", "c2c3", "c0c0c0c0c01a00", "d9d9f7", "d9d9f700",
+    "dbffffffffffffffff00", "db", "db00", "d800", "d818", "d8", "c1f97e00",
+    "5b0000000000000100", "5bffffffffffffffff", "5affffffff", "5a7fffffff00", "5a00000005616263", "59ffff00", "58ff00", "58", "59", "5a", "5b",
+    "7bffffffffffffffff", "7affffffff61", "9bffffffffffffffff", "9affffffff00", "9a7fffffff", "99ffff00", "98ff00", "98", "99", "9a", "9b",
+    "bbffffffffffffffff", "baffffffff0000", "ba7fffffff", "b9ffff0000", "b8ff00", "b8", "b9", "ba", "bb",
+    "a201020304", "a2010102 02", "a2010101 02", "a20101010", "a201010102", "a2616101616102", "a2616101616201", "a3616201616101616201",
+    "a2f97e00f97e00", "a2f97e0001f97e0002", "a3010203040506", "a2010203",
+    "820102", "83010203", "8301", "830102", "8201020304",
+    "c11a514b67b0", "c074323031332d30332d32315432303a30343a30305a", "d82076687474703a2f2f7777772e6578616d706c652e636f6d",
+    "4401020304", "6449455446", "62225c", "62c3bc", "6573747265616d", "6161", "6100", "60", "40",
+    "f4f4", "f6f6", "0000", "0100", "20", "37", "38ff", "3900ff", "3a000000ff", "3b00000000000000ff",
+]
+
+
+def nested_hex(open_hex: str, n: int, tail: str) -> str:
+    parts: list[str] = []
+    i: int = 0
+    while i < n:
+        parts.append(open_hex)
+        i += 1
+    parts.append(tail)
+    return "".join(parts)
+
+
+def build_edge(hexes: list[str], edge: list[str]) -> None:
+    g: Gen = Gen(777)
+    for h in HAND:
+        edge.append(h.replace(" ", ""))
+    # nesting
+    for n in [1, 19, 20, 21, 50, 99, 100, 101]:
+        edge.append(nested_hex("81", n, "00"))
+        edge.append(nested_hex("c1", n, "00"))
+        edge.append(nested_hex("a10", n, "00") if False else nested_hex("a161", n, "00"))
+        edge.append(nested_hex("9f", n, "01") + nested_hex("ff", n, ""))
+        edge.append(nested_hex("bf61", n, "01") + nested_hex("ff", n, ""))
+        edge.append(nested_hex("81", n, ""))
+    # valid encodings from the case list, all unmodified
+    total: int = len(hexes)
+    stride: int = 1 + total // 700
+    i: int = 0
+    while i < total:
+        edge.append(hexes[i])
+        mutations(hexes[i], g, edge, [0])
+        i += stride
+    # truncation at every offset for about 300 short cases
+    budget: int = 0
+    j: int = 0
+    while j < total and budget < 300:
+        h2: str = hexes[(j * 7) % total]
+        if len(h2) <= 60 and len(h2) >= 4:
+            truncations(h2, edge)
+            budget += 1
+        j += 1
+    # random flips of every kind of header byte
+    r: int = 0
+    while r < 1500:
+        h3: str = hexes[g.rng.below(total)]
+        if len(h3) > 0:
+            mutations(h3, g, edge, [0])
+        r += 1
+
+
+UTF8_CASES: list[str] = [
+    "60", "6161", "62c3a9", "63e282ac", "64f09f9880", "62c3", "61ff", "61c0", "61c1", "62c0af", "62c180", "63e08080", "63e0809f",
+    "63eda080", "63edbfbf", "64f0808080", "64f08fbfbf", "64f4908080", "64f7bfbfbf", "61f8", "63e28200", "62c328", "6180", "62bfbf",
+    "63efbfbe", "64f48fbfbf", "7f61c361a9ff", "7f62c3a9ff", "7f60ff", "7f6161ff", "7f63e282 61acff", "7f63e282ff", "7f61ffff",
+    "4161ff", "7f62c3a962c3a9ff", "81 61ff", "a161ff01", "a16161 62c0af", "c0 61ff", "83616162c3a961ff",
+]
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: gen.tg <workdir>")
+        return 2
+    work: str = sys.argv[1]
+    lines: list[str] = []
+    lenlines: list[str] = []
+    hexes: list[str] = []
+    build_cases(lines, lenlines, hexes)
+    edge: list[str] = []
+    build_edge(hexes, edge)
+    ut: list[str] = []
+    for u in UTF8_CASES:
+        ut.append(u.replace(" ", ""))
+    fs.write_text(work + "/cases.txt", "\n".join(lines) + "\n")
+    fs.write_text(work + "/cases_len.txt", "\n".join(lenlines) + "\n")
+    fs.write_text(work + "/edge.txt", "\n".join(edge) + "\n")
+    fs.write_text(work + "/edge_utf8.txt", "\n".join(ut) + "\n")
+    print("cases=" + str(len(lines)) + " edge=" + str(len(edge)) + " utf8=" + str(len(ut)))
+    return 0
+
+
+sys.exit(main())

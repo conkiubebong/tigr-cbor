@@ -1,0 +1,48 @@
+﻿# Throughput benchmark. Build and run:
+#   daomai build tests/bench_cbor.tg --path . --path ../tigr-binformat --release -o bench
+#   ./bench 200        (iterations; prints the encoded size, so MB/s = size * iterations / seconds)
+import sys
+import tigr_cbor as cbor
+import tigr_binformat as bf
+
+
+def sample(n: int) -> bf.Value:
+    items: bf.Value = bf.v_array()
+    i: int = 0
+    while i < n:
+        row: bf.Value = bf.v_map()
+        bf.map_put(row, bf.v_str("id"), bf.v_int(i * 1000003))
+        bf.map_put(row, bf.v_str("name"), bf.v_str("item-" + str(i)))
+        bf.map_put(row, bf.v_str("score"), bf.v_f64(i * 1.5))
+        bf.map_put(row, bf.v_str("ok"), bf.v_bool(i % 2 == 0))
+        tags: bf.Value = bf.v_array()
+        bf.array_push(tags, bf.v_int(i % 7))
+        bf.array_push(tags, bf.v_int(-i))
+        bf.array_push(tags, bf.v_str("t"))
+        bf.map_put(row, bf.v_str("tags"), tags)
+        blob: list[int] = []
+        j: int = 0
+        while j < 32:
+            blob.append((i + j) & 255)
+            j += 1
+        bf.map_put(row, bf.v_str("blob"), bf.v_bytes(blob))
+        bf.array_push(items, row)
+        i += 1
+    return items
+
+
+iterations: int = int(sys.argv[1])
+doc: bf.Value = sample(1000)
+encoded: list[int] = cbor.cbor_encode(doc).data
+print("encoded bytes: " + str(len(encoded)))
+mode: str = sys.argv[2]
+total: int = 0
+k: int = 0
+while k < iterations:
+    if mode == "encode":
+        total += len(cbor.cbor_encode(doc).data)
+    else:
+        r: cbor.CborDecoded = cbor.cbor_decode(encoded)
+        total += r.consumed
+    k += 1
+print(mode + " bytes processed: " + str(total))

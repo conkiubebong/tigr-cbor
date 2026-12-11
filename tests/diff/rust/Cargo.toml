@@ -1,0 +1,10 @@
+[package]
+name = "diff_rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ciborium = "0.2"
+
+[workspace]

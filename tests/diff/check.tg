@@ -1,0 +1,274 @@
+﻿"""Checks the Tigr decoder against bytes produced by Rust ciborium and Go fxamacker/cbor, and compares
+accept/reject decisions on edge inputs.
+
+Run (after gen.tg, diff_rs and diffgo):
+  daomai run --path <tigr-cbor> --path <tigr-binformat> check.tg <workdir>
+
+Categories printed as `SUMMARY <category> checks=N mismatches=M explained=K`. `explained` counts
+differences that are documented library behaviour (see README in this folder): simple values and
+CBOR tags 0/1/2/3/55799 and signalling NaN have no portable counterpart in the libraries, Go cannot use
+arrays, maps, tags or integers beyond int64 as map keys.
+"""
+
+import fs
+import sys
+import tigr_binformat as bf
+import tigr_cbor as cb
+
+
+class Cat:
+    name: str
+    checks: int
+    bad: int
+    explained: int
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.checks = 0
+        self.bad = 0
+        self.explained = 0
+
+    def ok(self) -> None:
+        self.checks += 1
+
+    def explain(self) -> None:
+        self.checks += 1
+        self.explained += 1
+
+    def fail(self, line: int, msg: str) -> None:
+        self.checks += 1
+        self.bad += 1
+        if self.bad <= 20:
+            print("MISMATCH " + self.name + " line " + str(line) + ": " + msg)
+
+    def summary(self) -> None:
+        print("SUMMARY " + self.name + " checks=" + str(self.checks) + " mismatches=" + str(self.bad) + " explained=" + str(self.explained))
+
+
+F_SIMPLE: int = 0
+F_TAG: int = 1
+F_KEY: int = 2
+F_BIGKEY: int = 3
+F_SNAN: int = 4
+F_DUP: int = 5
+
+
+def scan(v: bf.Value, flags: list[int]) -> None:
+    k: int = v.kind
+    if k == bf.K_SIMPLE:
+        flags[F_SIMPLE] = 1
+    elif k == bf.K_F64:
+        if ((v.i >> 52) & 2047) == 2047 and (v.i & 4503599627370495) != 0 and ((v.i >> 51) & 1) == 0:
+            flags[F_SNAN] = 1
+    elif k == bf.K_TAG:
+        t: int = v.i
+        if t == 0 or t == 1 or t == 2 or t == 3 or t == 55799:
+            flags[F_TAG] = 1
+        scan(v.items[0], flags)
+    elif k == bf.K_ARRAY:
+        j: int = 0
+        while j < len(v.items):
+            scan(v.items[j], flags)
+            j += 1
+    elif k == bf.K_MAP:
+        j2: int = 0
+        while j2 < len(v.items):
+            key: bf.Value = v.keys[j2]
+            kk: int = key.kind
+            if kk == bf.K_ARRAY or kk == bf.K_MAP or kk == bf.K_TAG:
+                flags[F_KEY] = 1
+            if kk == bf.K_UINT or kk == bf.K_NEGBIG:
+                flags[F_BIGKEY] = 1
+            scan(key, flags)
+            scan(v.items[j2], flags)
+            j3: int = 0
+            while j3 < j2:
+                if bf.value_eq(v.keys[j3], key):
+                    flags[F_DUP] = 1
+                j3 += 1
+            j2 += 1
+
+
+def new_flags() -> list[int]:
+    return [0, 0, 0, 0, 0, 0]
+
+
+def read_lines(path: str) -> list[str]:
+    t: str = fs.read_text(path)
+    lines: list[str] = t.split("\n")
+    if len(lines) > 0 and lines[len(lines) - 1] == "":
+        lines.pop()
+    return lines
+
+
+def dec(h: str) -> cb.CborDecoded:
+    return cb.cbor_decode(bf.hex_to_bytes(h))
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: check.tg <workdir>")
+        return 2
+    work: str = sys.argv[1]
+    cases: list[str] = read_lines(work + "/cases.txt")
+    lens: list[str] = read_lines(work + "/cases_len.txt")
+    rs: list[str] = read_lines(work + "/rs_cases.txt")
+    go: list[str] = read_lines(work + "/go_cases.txt")
+
+    c_rt: Cat = Cat("tigr_roundtrip")
+    c_canon: Cat = Cat("tigr_canonical_accept")
+    c_rs: Cat = Cat("dec_rust_bytes")
+    c_gocore: Cat = Cat("dec_go_core")
+    c_golen: Cat = Cat("dec_go_lenfirst")
+    i: int = 0
+    while i < len(cases):
+        cols: list[str] = cases[i].split("\t")
+        note: str = cols[0]
+        pref: str = cols[1]
+        core: str = cols[2]
+        lenhex: str = lens[i].split("\t")[1]
+        ln: int = i + 1
+        want: bf.Value = bf.value_from_text(note).value
+        if pref != "-":
+            r1 = dec(pref)
+            if r1.err != 0 or bf.value_to_text(r1.value) != note:
+                c_rt.fail(ln, "decode(preferred) " + pref[0:60] + " err=" + cb.error_name(r1.err))
+            else:
+                c_rt.ok()
+            flags: list[int] = new_flags()
+            scan(want, flags)
+            # Deterministic encodings must pass the canonical decoder, unless the map has equal keys.
+            if core != "-":
+                r2 = cb.cbor_decode(bf.hex_to_bytes(core), 128, 16777216, 268435456, True, True, False, cb.SORT_CORE)
+                if r2.err == 0:
+                    c_canon.ok()
+                elif flags[F_DUP] == 1:
+                    c_canon.explain()
+                else:
+                    c_canon.fail(ln, "canonical decode of CORE " + core[0:60] + ": " + cb.error_name(r2.err))
+            if lenhex != "-":
+                r3 = cb.cbor_decode(bf.hex_to_bytes(lenhex), 128, 16777216, 268435456, True, True, False, cb.SORT_LEN_FIRST)
+                if r3.err == 0:
+                    c_canon.ok()
+                elif flags[F_DUP] == 1:
+                    c_canon.explain()
+                else:
+                    c_canon.fail(ln, "canonical decode of LENFIRST " + lenhex[0:60] + ": " + cb.error_name(r3.err))
+        rcols: list[str] = rs[i].split("\t")
+        if rcols[0] != "-":
+            r4 = dec(rcols[0])
+            if r4.err == 0 and bf.value_to_text(r4.value) == note:
+                c_rs.ok()
+            else:
+                c_rs.fail(ln, note[0:60] + " rust bytes " + rcols[0][0:60] + " err=" + cb.error_name(r4.err))
+        gcols: list[str] = go[i].split("\t")
+        if gcols[0] != "-" and core != "-":
+            # Go sorts maps, so compare against Tigr's own decoding of its CORE bytes.
+            g1 = dec(gcols[0])
+            t1 = dec(core)
+            if g1.err == 0 and t1.err == 0 and bf.value_to_text(g1.value) == bf.value_to_text(t1.value):
+                c_gocore.ok()
+            else:
+                c_gocore.fail(ln, note[0:60] + " go core bytes " + gcols[0][0:60] + " err=" + cb.error_name(g1.err))
+        if gcols[1] != "-" and lenhex != "-":
+            g2 = dec(gcols[1])
+            t2 = dec(lenhex)
+            if g2.err == 0 and t2.err == 0 and bf.value_to_text(g2.value) == bf.value_to_text(t2.value):
+                c_golen.ok()
+            else:
+                c_golen.fail(ln, note[0:60] + " go lenfirst bytes " + gcols[1][0:60] + " err=" + cb.error_name(g2.err))
+        i += 1
+    c_rt.summary()
+    c_canon.summary()
+    c_rs.summary()
+    c_gocore.summary()
+    c_golen.summary()
+
+    # Decisions on edge inputs.
+    edge: list[str] = read_lines(work + "/edge.txt")
+    rse: list[str] = read_lines(work + "/rs_edge.txt")
+    goe: list[str] = read_lines(work + "/go_edge.txt")
+    e_rs: Cat = Cat("edge_decision_rust")
+    e_go: Cat = Cat("edge_decision_go")
+    e_rsn: Cat = Cat("edge_notation_rust")
+    tigr_ok: int = 0
+    j: int = 0
+    while j < len(edge):
+        r = dec(edge[j])
+        accepted: bool = r.err == 0
+        if accepted:
+            tigr_ok += 1
+        fl: list[int] = new_flags()
+        if accepted:
+            scan(r.value, fl)
+        rcol: list[str] = rse[j].split("\t")
+        gcol: list[str] = goe[j].split("\t")
+        r_ok: bool = rcol[0] == "OK"
+        g_ok: bool = gcol[0] == "OK"
+        shown: str = edge[j][0:50]
+        if r_ok == accepted:
+            e_rs.ok()
+            if accepted:
+                if bf.value_to_text(r.value) == rcol[1]:
+                    e_rsn.ok()
+                elif fl[F_SNAN] == 1 or fl[F_TAG] == 1 or fl[F_SIMPLE] == 1:
+                    e_rsn.explain()
+                else:
+                    e_rsn.fail(j + 1, shown + " notation differs")
+        elif accepted and (fl[F_SIMPLE] == 1 or fl[F_TAG] == 1):
+            e_rs.explain()
+        elif (not accepted) and r_ok and (not g_ok):
+            # ciborium is more lenient than RFC 8949 (nested indefinite chunks, two-byte simple values below 32); Go agrees with Tigr
+            e_rs.explain()
+        else:
+            e_rs.fail(j + 1, shown + " tigr=" + ("OK" if accepted else "ERR " + cb.error_name(r.err)) + " rust=" + rcol[0])
+        if g_ok == accepted:
+            e_go.ok()
+        elif accepted and (fl[F_SIMPLE] == 1 or fl[F_TAG] == 1 or fl[F_KEY] == 1 or fl[F_BIGKEY] == 1):
+            e_go.explain()
+        else:
+            e_go.fail(j + 1, shown + " tigr=" + ("OK" if accepted else "ERR " + cb.error_name(r.err)) + " go=" + gcol[0])
+        j += 1
+    print("edge inputs=" + str(len(edge)) + " tigr_accepts=" + str(tigr_ok))
+    e_rs.summary()
+    e_go.summary()
+    e_rsn.summary()
+
+    # Invalid UTF-8 in text strings: Tigr default (strict) against both libraries.
+    ut: list[str] = read_lines(work + "/edge_utf8.txt")
+    rsu: list[str] = read_lines(work + "/rs_edge_utf8.txt")
+    gou: list[str] = read_lines(work + "/go_edge_utf8.txt")
+    u_rs: Cat = Cat("utf8_decision_rust")
+    u_go: Cat = Cat("utf8_decision_go")
+    u_perm: Cat = Cat("utf8_permissive_mode_accepts_all_wellformed")
+    k: int = 0
+    while k < len(ut):
+        h: str = ut[k]
+        strict = dec(h)
+        perm = cb.cbor_decode(bf.hex_to_bytes(h), 128, 16777216, 268435456, False)
+        s_ok: bool = strict.err == 0
+        if (rsu[k].split("\t")[0] == "OK") == s_ok:
+            u_rs.ok()
+        else:
+            u_rs.fail(k + 1, h + " tigr=" + str(s_ok) + " rust=" + rsu[k])
+        if (gou[k].split("\t")[0] == "OK") == s_ok:
+            u_go.ok()
+        else:
+            u_go.fail(k + 1, h + " tigr=" + str(s_ok) + " go=" + gou[k])
+        # permissive decoding may only differ from strict by accepting more
+        if s_ok and perm.err != 0:
+            u_perm.fail(k + 1, h)
+        else:
+            u_perm.ok()
+        k += 1
+    u_rs.summary()
+    u_go.summary()
+    u_perm.summary()
+    total_bad: int = c_rt.bad + c_canon.bad + c_rs.bad + c_gocore.bad + c_golen.bad + e_rs.bad + e_go.bad + e_rsn.bad + u_rs.bad + u_go.bad + u_perm.bad
+    print("TOTAL mismatches=" + str(total_bad))
+    if total_bad != 0:
+        return 1
+    return 0
+
+
+sys.exit(main())

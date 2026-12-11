@@ -1,0 +1,680 @@
+﻿"""CBOR (RFC 8949) encoder and decoder over byte lists.
+
+Encoding is always the preferred serialisation for integers and lengths (shortest head, definite
+lengths). Floats are shortened to binary16/binary32 when that is exact unless `shortest_floats` is
+turned off. The `sort` option selects how map entries are ordered:
+
+* `SORT_NONE`  - insertion order (what ciborium and Go do by default)
+* `SORT_CORE`  - RFC 8949 section 4.2.1 core deterministic encoding: bytewise lexicographic order
+                 of the encoded keys
+* `SORT_LEN_FIRST` - RFC 7049 section 3.9 canonical order: shorter encoded key first, then bytewise
+                 (Go `fxamacker/cbor` `CanonicalEncOptions`)
+
+Decoding accepts definite and indefinite lengths, all of major types 0-7, tags and simple values,
+and rejects malformed input (reserved additional information 28-30, stray break, bad simple value
+encodings, truncated data, indefinite string chunks of the wrong type). It is bounded by nesting
+depth, item count and a total size limit; declared lengths are checked against the bytes that remain
+before allocation. `canonical=True` additionally rejects anything RFC 8949 section 4.2 would not
+produce (non-shortest heads or floats, indefinite lengths, unsorted maps), and `reject_duplicate_keys`
+implements RFC 8949 section 5.6. Errors are codes, never exceptions.
+"""
+
+from tigr_binformat import Value, K_NIL, K_BOOL, K_INT, K_UINT, K_F32, K_F64, K_STR, K_BYTES, K_ARRAY, K_MAP, K_EXT, K_TAG, K_SIMPLE, K_NEGBIG
+from tigr_binformat import v_array, v_map, v_tag, v_nil, v_bool, v_int, v_uint, v_negbig, v_f64_bits, v_str_bytes, v_bytes, v_simple, value_eq
+from tigr_binformat import put_u16_be, put_u32_be, put_u64_be, get_u16_be, get_u32_be, get_u64_be
+from tigr_binformat import utf8_valid, f16_to_f64_bits, f32_to_f64_bits, f64_to_f32_bits_exact, f64_to_f16_bits_exact
+from tigr_binformat import u64_less
+
+ERR_OK: int = 0
+ERR_TRUNCATED: int = 1
+ERR_MALFORMED: int = 2
+ERR_DEPTH: int = 3
+ERR_UTF8: int = 4
+ERR_LIMIT: int = 5
+ERR_TRAILING: int = 6
+ERR_UNSUPPORTED: int = 7
+ERR_DUPLICATE_KEY: int = 8
+ERR_NOT_CANONICAL: int = 9
+
+SORT_NONE: int = 0
+SORT_CORE: int = 1
+SORT_LEN_FIRST: int = 2
+
+DEFAULT_MAX_DEPTH: int = 128
+DEFAULT_MAX_BYTES: int = 268435456
+DEFAULT_MAX_ITEMS: int = 16777216
+
+
+def error_name(code: int) -> str:
+    """A short name for an `ERR_*` code."""
+    if code == ERR_OK:
+        return "ok"
+    if code == ERR_TRUNCATED:
+        return "truncated input"
+    if code == ERR_MALFORMED:
+        return "malformed CBOR"
+    if code == ERR_DEPTH:
+        return "nesting too deep"
+    if code == ERR_UTF8:
+        return "invalid UTF-8 in text string"
+    if code == ERR_LIMIT:
+        return "length or count limit exceeded"
+    if code == ERR_TRAILING:
+        return "bytes after the data item"
+    if code == ERR_UNSUPPORTED:
+        return "value kind has no CBOR form"
+    if code == ERR_DUPLICATE_KEY:
+        return "duplicate map key"
+    if code == ERR_NOT_CANONICAL:
+        return "not in canonical form"
+    return "unknown error"
+
+
+# ------------------------------------------------------------------ encode --
+
+
+def _put_head(out: list[int], major: int, arg: int) -> None:
+    """Initial byte and argument for `arg`, an unsigned 64-bit pattern, in the shortest form."""
+    m: int = major << 5
+    if arg < 0:
+        out.append(m | 27)
+        put_u64_be(out, arg)
+    elif arg < 24:
+        out.append(m | arg)
+    elif arg < 256:
+        out.append(m | 24)
+        out.append(arg)
+    elif arg < 65536:
+        out.append(m | 25)
+        put_u16_be(out, arg)
+    elif arg < 4294967296:
+        out.append(m | 26)
+        put_u32_be(out, arg)
+    else:
+        out.append(m | 27)
+        put_u64_be(out, arg)
+
+
+def _put_float(out: list[int], bits: int, width: int, shortest: bool) -> None:
+    """`bits` is the binary64 pattern; `width` is 32 or 64 and is used only when not shortening."""
+    if shortest:
+        h: int = f64_to_f16_bits_exact(bits)
+        if h >= 0:
+            out.append(249)
+            put_u16_be(out, h)
+            return
+        w: int = f64_to_f32_bits_exact(bits)
+        if w >= 0:
+            out.append(250)
+            put_u32_be(out, w)
+            return
+        out.append(251)
+        put_u64_be(out, bits)
+        return
+    if width == 32:
+        w2: int = f64_to_f32_bits_exact(bits)
+        if w2 >= 0:
+            out.append(250)
+            put_u32_be(out, w2)
+            return
+    out.append(251)
+    put_u64_be(out, bits)
+
+
+class _Enc:
+    sort: int
+    shortest: bool
+    max_depth: int
+
+    def __init__(self, sort: int, shortest: bool, max_depth: int) -> None:
+        self.sort = sort
+        self.shortest = shortest
+        self.max_depth = max_depth
+
+    def item(self, out: list[int], v: Value, depth: int) -> int:
+        k: int = v.kind
+        if k == K_INT:
+            if v.i >= 0:
+                _put_head(out, 0, v.i)
+            else:
+                _put_head(out, 1, -1 - v.i)
+        elif k == K_STR:
+            _put_head(out, 3, len(v.b))
+            out.extend(v.b)
+        elif k == K_BYTES:
+            _put_head(out, 2, len(v.b))
+            out.extend(v.b)
+        elif k == K_ARRAY:
+            if depth >= self.max_depth:
+                return ERR_DEPTH
+            _put_head(out, 4, len(v.items))
+            i: int = 0
+            while i < len(v.items):
+                e: int = self.item(out, v.items[i], depth + 1)
+                if e != ERR_OK:
+                    return e
+                i += 1
+        elif k == K_MAP:
+            if depth >= self.max_depth:
+                return ERR_DEPTH
+            return self.map(out, v, depth)
+        elif k == K_NIL:
+            out.append(246)
+        elif k == K_BOOL:
+            if v.i == 1:
+                out.append(245)
+            else:
+                out.append(244)
+        elif k == K_UINT:
+            _put_head(out, 0, v.i)
+        elif k == K_NEGBIG:
+            _put_head(out, 1, v.i)
+        elif k == K_F64:
+            _put_float(out, v.i, 64, self.shortest)
+        elif k == K_F32:
+            _put_float(out, f32_to_f64_bits(v.i), 32, self.shortest)
+        elif k == K_TAG:
+            if depth >= self.max_depth:
+                return ERR_DEPTH
+            _put_head(out, 6, v.i)
+            return self.item(out, v.items[0], depth + 1)
+        elif k == K_SIMPLE:
+            if v.i < 0 or v.i > 255 or (v.i >= 20 and v.i <= 22) or (v.i >= 24 and v.i <= 31):
+                return ERR_UNSUPPORTED
+            if v.i < 24:
+                out.append(224 | v.i)
+            else:
+                out.append(248)
+                out.append(v.i)
+        else:
+            return ERR_UNSUPPORTED
+        return ERR_OK
+
+    def map(self, out: list[int], v: Value, depth: int) -> int:
+        n: int = len(v.items)
+        _put_head(out, 5, n)
+        if self.sort == SORT_NONE:
+            i: int = 0
+            while i < n:
+                e1: int = self.item(out, v.keys[i], depth + 1)
+                if e1 != ERR_OK:
+                    return e1
+                e2: int = self.item(out, v.items[i], depth + 1)
+                if e2 != ERR_OK:
+                    return e2
+                i += 1
+            return ERR_OK
+        kbytes: list[list[int]] = []
+        vbytes: list[list[int]] = []
+        j: int = 0
+        while j < n:
+            kb: list[int] = []
+            e3: int = self.item(kb, v.keys[j], depth + 1)
+            if e3 != ERR_OK:
+                return e3
+            vb: list[int] = []
+            e4: int = self.item(vb, v.items[j], depth + 1)
+            if e4 != ERR_OK:
+                return e4
+            kbytes.append(kb)
+            vbytes.append(vb)
+            j += 1
+        order: list[int] = _sorted_order(kbytes, self.sort)
+        t: int = 0
+        while t < n:
+            out.extend(kbytes[order[t]])
+            out.extend(vbytes[order[t]])
+            t += 1
+        return ERR_OK
+
+
+def _bytes_less(a: list[int], b: list[int], mode: int) -> bool:
+    """Order of two encoded keys under `mode` (SORT_CORE or SORT_LEN_FIRST); False when equal."""
+    if mode == SORT_LEN_FIRST:
+        if len(a) != len(b):
+            return len(a) < len(b)
+    n: int = len(a)
+    if len(b) < n:
+        n = len(b)
+    i: int = 0
+    while i < n:
+        if a[i] != b[i]:
+            return a[i] < b[i]
+        i += 1
+    return len(a) < len(b)
+
+
+def _sorted_order(keys: list[list[int]], mode: int) -> list[int]:
+    """Indices of `keys` in sorted order (stable merge sort)."""
+    n: int = len(keys)
+    cur: list[int] = []
+    i: int = 0
+    while i < n:
+        cur.append(i)
+        i += 1
+    width: int = 1
+    while width < n:
+        nxt: list[int] = []
+        lo: int = 0
+        while lo < n:
+            mid: int = lo + width
+            if mid > n:
+                mid = n
+            hi: int = lo + 2 * width
+            if hi > n:
+                hi = n
+            a: int = lo
+            b: int = mid
+            while a < mid and b < hi:
+                if _bytes_less(keys[cur[b]], keys[cur[a]], mode):
+                    nxt.append(cur[b])
+                    b += 1
+                else:
+                    nxt.append(cur[a])
+                    a += 1
+            while a < mid:
+                nxt.append(cur[a])
+                a += 1
+            while b < hi:
+                nxt.append(cur[b])
+                b += 1
+            lo = hi
+        cur = nxt
+        width = width * 2
+    return cur
+
+
+class CborEncoded:
+    """Result of `cbor_encode`: `err` is 0 on success and `data` holds the bytes."""
+
+    err: int
+    data: list[int]
+
+    def __init__(self) -> None:
+        self.err = ERR_OK
+        self.data = []
+
+
+def cbor_encode(v: Value, sort: int = 0, shortest_floats: bool = True, max_depth: int = 128) -> CborEncoded:
+    """Encode `v`. Fails for MessagePack extension values, integers outside CBOR, invalid simple
+    values and nesting deeper than `max_depth`. Use `sort=SORT_CORE` for RFC 8949 deterministic encoding."""
+    r: CborEncoded = CborEncoded()
+    out: list[int] = []
+    enc: _Enc = _Enc(sort, shortest_floats, max_depth)
+    e: int = enc.item(out, v, 0)
+    if e == ERR_OK:
+        r.data = out
+    r.err = e
+    return r
+
+
+def cbor_encode_into(out: list[int], v: Value, sort: int = 0, shortest_floats: bool = True, max_depth: int = 128) -> int:
+    """Append the encoding of `v` to `out`; returns the error code."""
+    enc: _Enc = _Enc(sort, shortest_floats, max_depth)
+    return enc.item(out, v, 0)
+
+
+# ------------------------------------------------------------------ decode --
+
+
+class CborDecoder:
+    """Decoder state. `item(depth)` reads one data item at `pos`; check `err` afterwards."""
+
+    data: list[int]
+    pos: int
+    end: int
+    err: int
+    max_depth: int
+    max_items: int
+    strict_utf8: bool
+    canonical: bool
+    reject_dups: bool
+    sort: int
+
+    def __init__(self, data: list[int], start: int, end: int) -> None:
+        self.data = data
+        self.pos = start
+        self.end = end
+        self.err = ERR_OK
+        self.max_depth = DEFAULT_MAX_DEPTH
+        self.max_items = DEFAULT_MAX_ITEMS
+        self.strict_utf8 = True
+        self.canonical = False
+        self.reject_dups = False
+        self.sort = SORT_CORE
+
+    def fail(self, code: int) -> Value:
+        if self.err == ERR_OK:
+            self.err = code
+        return v_nil()
+
+    def arg(self, ai: int) -> int:
+        """The head argument for additional information `ai` (0..27) as an unsigned pattern."""
+        if ai < 24:
+            return ai
+        w: int = 1 << (ai - 24)
+        if w > self.end - self.pos:
+            self.fail(ERR_TRUNCATED)
+            return 0
+        s: int = self.pos
+        self.pos += w
+        v: int = 0
+        if w == 1:
+            v = self.data[s]
+            if self.canonical and v < 24:
+                self.fail(ERR_NOT_CANONICAL)
+        elif w == 2:
+            v = get_u16_be(self.data, s)
+            if self.canonical and v < 256:
+                self.fail(ERR_NOT_CANONICAL)
+        elif w == 4:
+            v = get_u32_be(self.data, s)
+            if self.canonical and v < 65536:
+                self.fail(ERR_NOT_CANONICAL)
+        else:
+            v = get_u64_be(self.data, s)
+            if self.canonical and v >= 0 and v < 4294967296:
+                self.fail(ERR_NOT_CANONICAL)
+        return v
+
+    def length(self, n: int, unit: int) -> int:
+        """Validate a declared element count / byte length against the remaining input and limits."""
+        if n < 0:
+            self.fail(ERR_LIMIT)
+            return -1
+        if n > self.end - self.pos:
+            self.fail(ERR_TRUNCATED)
+            return -1
+        return n
+
+    def copy(self, s: int, n: int) -> list[int]:
+        out: list[int] = []
+        j: int = s
+        e: int = s + n
+        while j < e:
+            out.append(self.data[j])
+            j += 1
+        return out
+
+    def chunks(self, major: int) -> list[int]:
+        """Concatenate the definite-length chunks of an indefinite byte or text string."""
+        out: list[int] = []
+        while True:
+            if self.pos >= self.end:
+                self.fail(ERR_TRUNCATED)
+                return out
+            b: int = self.data[self.pos]
+            if b == 255:
+                self.pos += 1
+                return out
+            if (b >> 5) != major or (b & 31) >= 28 or (b & 31) == 31:
+                self.fail(ERR_MALFORMED)
+                return out
+            self.pos += 1
+            n: int = self.arg(b & 31)
+            if self.err != ERR_OK:
+                return out
+            n = self.length(n, 1)
+            if n < 0:
+                return out
+            if major == 3 and self.strict_utf8:
+                if not utf8_valid(self.copy(self.pos, n)):
+                    self.fail(ERR_UTF8)
+                    return out
+            s: int = self.pos
+            self.pos += n
+            j: int = s
+            while j < s + n:
+                out.append(self.data[j])
+                j += 1
+
+    def item(self, depth: int) -> Value:
+        """Decode one data item, `depth` levels below the root."""
+        if self.pos >= self.end:
+            return self.fail(ERR_TRUNCATED)
+        b: int = self.data[self.pos]
+        self.pos += 1
+        major: int = b >> 5
+        ai: int = b & 31
+        if ai >= 28 and ai <= 30:
+            return self.fail(ERR_MALFORMED)
+        if major == 7:
+            return self.simple_or_float(ai)
+        if ai == 31:
+            return self.indefinite(major, depth)
+        n: int = self.arg(ai)
+        if self.err != ERR_OK:
+            return v_nil()
+        if major == 0:
+            return v_uint(n)
+        if major == 1:
+            return v_negbig(n)
+        if major == 2 or major == 3:
+            ln: int = self.length(n, 1)
+            if ln < 0:
+                return v_nil()
+            s: int = self.pos
+            self.pos += ln
+            payload: list[int] = self.copy(s, ln)
+            if major == 2:
+                return v_bytes(payload)
+            if self.strict_utf8 and not utf8_valid(payload):
+                return self.fail(ERR_UTF8)
+            return v_str_bytes(payload)
+        if major == 4:
+            return self.array(n, depth)
+        if major == 5:
+            return self.map(n, depth)
+        # major 6: tag
+        if depth >= self.max_depth:
+            return self.fail(ERR_DEPTH)
+        content: Value = self.item(depth + 1)
+        if self.err != ERR_OK:
+            return v_nil()
+        return v_tag(n, content)
+
+    def simple_or_float(self, ai: int) -> Value:
+        if ai < 20:
+            return v_simple(ai)
+        if ai == 20:
+            return v_bool(False)
+        if ai == 21:
+            return v_bool(True)
+        if ai == 22:
+            return v_nil()
+        if ai == 23:
+            return v_simple(23)
+        if ai == 24:
+            if self.pos >= self.end:
+                return self.fail(ERR_TRUNCATED)
+            v: int = self.data[self.pos]
+            self.pos += 1
+            if v < 32:
+                return self.fail(ERR_MALFORMED)
+            return v_simple(v)
+        if ai == 25:
+            if self.end - self.pos < 2:
+                return self.fail(ERR_TRUNCATED)
+            h: int = get_u16_be(self.data, self.pos)
+            self.pos += 2
+            return v_f64_bits(f16_to_f64_bits(h))
+        if ai == 26:
+            if self.end - self.pos < 4:
+                return self.fail(ERR_TRUNCATED)
+            w: int = get_u32_be(self.data, self.pos)
+            self.pos += 4
+            bits: int = f32_to_f64_bits(w)
+            if self.canonical and f64_to_f16_bits_exact(bits) >= 0:
+                return self.fail(ERR_NOT_CANONICAL)
+            return v_f64_bits(bits)
+        if ai == 27:
+            if self.end - self.pos < 8:
+                return self.fail(ERR_TRUNCATED)
+            d: int = get_u64_be(self.data, self.pos)
+            self.pos += 8
+            if self.canonical and f64_to_f32_bits_exact(d) >= 0:
+                return self.fail(ERR_NOT_CANONICAL)
+            return v_f64_bits(d)
+        # 31: a break outside an indefinite item
+        return self.fail(ERR_MALFORMED)
+
+    def indefinite(self, major: int, depth: int) -> Value:
+        if self.canonical:
+            return self.fail(ERR_NOT_CANONICAL)
+        if major == 2:
+            return v_bytes(self.chunks(2))
+        if major == 3:
+            return v_str_bytes(self.chunks(3))
+        if major == 4:
+            if depth >= self.max_depth:
+                return self.fail(ERR_DEPTH)
+            arr: Value = v_array()
+            while True:
+                if self.pos >= self.end:
+                    return self.fail(ERR_TRUNCATED)
+                if self.data[self.pos] == 255:
+                    self.pos += 1
+                    return arr
+                if len(arr.items) >= self.max_items:
+                    return self.fail(ERR_LIMIT)
+                el: Value = self.item(depth + 1)
+                if self.err != ERR_OK:
+                    return v_nil()
+                arr.items.append(el)
+        if major == 5:
+            if depth >= self.max_depth:
+                return self.fail(ERR_DEPTH)
+            m: Value = v_map()
+            while True:
+                if self.pos >= self.end:
+                    return self.fail(ERR_TRUNCATED)
+                if self.data[self.pos] == 255:
+                    self.pos += 1
+                    if self.reject_dups and self.has_duplicate(m):
+                        return self.fail(ERR_DUPLICATE_KEY)
+                    return m
+                if len(m.items) >= self.max_items:
+                    return self.fail(ERR_LIMIT)
+                key: Value = self.item(depth + 1)
+                if self.err != ERR_OK:
+                    return v_nil()
+                val: Value = self.item(depth + 1)
+                if self.err != ERR_OK:
+                    return v_nil()
+                m.keys.append(key)
+                m.items.append(val)
+        # majors 0, 1, 6 have no indefinite form
+        return self.fail(ERR_MALFORMED)
+
+    def array(self, n: int, depth: int) -> Value:
+        if depth >= self.max_depth:
+            return self.fail(ERR_DEPTH)
+        if n < 0 or n > self.max_items:
+            return self.fail(ERR_LIMIT)
+        if n > self.end - self.pos:
+            return self.fail(ERR_TRUNCATED)
+        arr: Value = v_array()
+        i: int = 0
+        while i < n:
+            el: Value = self.item(depth + 1)
+            if self.err != ERR_OK:
+                return v_nil()
+            arr.items.append(el)
+            i += 1
+        return arr
+
+    def map(self, n: int, depth: int) -> Value:
+        if depth >= self.max_depth:
+            return self.fail(ERR_DEPTH)
+        if n < 0 or n > self.max_items:
+            return self.fail(ERR_LIMIT)
+        if n > (self.end - self.pos) // 2:
+            return self.fail(ERR_TRUNCATED)
+        m: Value = v_map()
+        prev: list[int] = []
+        i: int = 0
+        while i < n:
+            kstart: int = self.pos
+            key: Value = self.item(depth + 1)
+            if self.err != ERR_OK:
+                return v_nil()
+            if self.canonical:
+                cur: list[int] = self.copy(kstart, self.pos - kstart)
+                if i > 0 and not _bytes_less(prev, cur, self.sort):
+                    return self.fail(ERR_NOT_CANONICAL)
+                prev = cur
+            val: Value = self.item(depth + 1)
+            if self.err != ERR_OK:
+                return v_nil()
+            m.keys.append(key)
+            m.items.append(val)
+            i += 1
+        if self.reject_dups and self.has_duplicate(m):
+            return self.fail(ERR_DUPLICATE_KEY)
+        return m
+
+    def has_duplicate(self, m: Value) -> bool:
+        """True when two keys of `m` are equal (compared through their encodings, O(n log n))."""
+        n: int = len(m.keys)
+        if n < 2:
+            return False
+        enc: _Enc = _Enc(SORT_NONE, False, self.max_depth + 2)
+        encoded: list[list[int]] = []
+        i: int = 0
+        while i < n:
+            kb: list[int] = []
+            enc.item(kb, m.keys[i], 0)
+            encoded.append(kb)
+            i += 1
+        order: list[int] = _sorted_order(encoded, SORT_CORE)
+        j: int = 1
+        while j < n:
+            if encoded[order[j]] == encoded[order[j - 1]]:
+                return True
+            j += 1
+        return False
+
+class CborDecoded:
+    """Result of a decode: `err` is 0 on success; `value` is then the item and `consumed` its byte length."""
+
+    err: int
+    value: Value
+    consumed: int
+
+    def __init__(self) -> None:
+        self.err = ERR_OK
+        self.value = v_nil()
+        self.consumed = 0
+
+
+def cbor_decode_prefix(data: list[int], start: int = 0, max_depth: int = 128, max_items: int = 16777216, strict_utf8: bool = True, canonical: bool = False, reject_duplicate_keys: bool = False, sort: int = 1) -> CborDecoded:
+    """Decode one data item starting at `start`; following bytes are left alone (see `consumed`).
+
+    `sort` is the key order required when `canonical` is True (SORT_CORE or SORT_LEN_FIRST)."""
+    r: CborDecoded = CborDecoded()
+    d: CborDecoder = CborDecoder(data, start, len(data))
+    d.max_depth = max_depth
+    d.max_items = max_items
+    d.strict_utf8 = strict_utf8
+    d.canonical = canonical
+    d.reject_dups = reject_duplicate_keys
+    d.sort = sort
+    v: Value = d.item(0)
+    r.err = d.err
+    if d.err == ERR_OK:
+        r.value = v
+        r.consumed = d.pos - start
+    return r
+
+
+def cbor_decode(data: list[int], max_depth: int = 128, max_items: int = 16777216, max_bytes: int = 268435456, strict_utf8: bool = True, canonical: bool = False, reject_duplicate_keys: bool = False, sort: int = 1) -> CborDecoded:
+    """Decode `data` as exactly one data item. Extra bytes are `ERR_TRAILING`; input over `max_bytes` is `ERR_LIMIT`."""
+    if len(data) > max_bytes:
+        e: CborDecoded = CborDecoded()
+        e.err = ERR_LIMIT
+        return e
+    r: CborDecoded = cbor_decode_prefix(data, 0, max_depth, max_items, strict_utf8, canonical, reject_duplicate_keys, sort)
+    if r.err == ERR_OK and r.consumed != len(data):
+        r.err = ERR_TRAILING
+        r.value = v_nil()
+    return r
