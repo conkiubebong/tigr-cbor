@@ -1,0 +1,9 @@
+"""cbor: the main import of tigr-cbor, a CBOR (RFC 8949) encoder and decoder over byte lists.
+
+Re-exports the public API of `tigr_cbor`; both names give the same functions. Values are the
+`Value` tree of `tigr_binformat`, which is imported separately. See docs/README.md."""
+
+from tigr_cbor import ERR_OK, ERR_TRUNCATED, ERR_MALFORMED, ERR_DEPTH, ERR_UTF8, ERR_LIMIT, ERR_TRAILING, ERR_UNSUPPORTED, ERR_DUPLICATE_KEY, ERR_NOT_CANONICAL
+from tigr_cbor import SORT_NONE, SORT_CORE, SORT_LEN_FIRST, DEFAULT_MAX_DEPTH, DEFAULT_MAX_BYTES, DEFAULT_MAX_ITEMS, error_name
+from tigr_cbor import CborEncoded, CborDecoder, CborDecoded
+from tigr_cbor import cbor_encode, cbor_encode_into, cbor_decode, cbor_decode_prefix
