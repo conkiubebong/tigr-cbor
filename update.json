@@ -1,6 +1,10 @@
 {
   "name": "tigr_cbor",
   "description": "CBOR (RFC 8949) encoder and decoder over byte lists with deterministic encoding and bounded depth and sizes.",
+  "summary": "CBOR (RFC 8949) encoder and decoder over byte lists with deterministic encoding, canonical validation and depth and size limits.",
+  "domain": "data-formats",
+  "use_when": "Encode or decode CBOR, including deterministic form; install tigr_binformat first since it supplies the value tree.",
+  "keywords": ["cbor", "rfc 8949", "deterministic", "canonical", "binary json", "serialization", "cose"],
   "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {

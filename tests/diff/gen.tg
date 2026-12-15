@@ -1,6 +1,6 @@
 ﻿"""Case generator for the CBOR differential harness.
 
-Run: daomai run --path <tigr-cbor> --path <tigr-binformat> gen.tg <workdir>
+Run: daomai run --path <tigr_cbor> --path <tigr_binformat> gen.tg <workdir>
 
 Writes into <workdir> (which must exist):
   cases.txt      NOTATION <TAB> PREFERRED_HEX <TAB> CORE_HEX      (hex is '-' when Tigr cannot encode)

@@ -1,4 +1,4 @@
-"""cbor: the main import of tigr-cbor, a CBOR (RFC 8949) encoder and decoder over byte lists.
+"""cbor: the main import of tigr_cbor, a CBOR (RFC 8949) encoder and decoder over byte lists.
 
 Re-exports the public API of `tigr_cbor`; both names give the same functions. Values are the
 `Value` tree of `tigr_binformat`, which is imported separately. See docs/README.md."""

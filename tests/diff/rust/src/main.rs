@@ -1,4 +1,4 @@
-﻿// Differential harness: tigr-cbor against ciborium.
+﻿// Differential harness: tigr_cbor against ciborium.
 // Usage: diff_rs <workdir>   (reads cases.txt, edge.txt; writes rs_cases.txt, rs_edge.txt)
 use ciborium::value::{Integer, Value};
 use std::collections::BTreeMap;

@@ -2,7 +2,7 @@
 accept/reject decisions on edge inputs.
 
 Run (after gen.tg, diff_rs and diffgo):
-  daomai run --path <tigr-cbor> --path <tigr-binformat> check.tg <workdir>
+  daomai run --path <tigr_cbor> --path <tigr_binformat> check.tg <workdir>
 
 Categories printed as `SUMMARY <category> checks=N mismatches=M explained=K`. `explained` counts
 differences that are documented library behaviour (see README in this folder): simple values and

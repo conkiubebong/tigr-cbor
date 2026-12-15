@@ -1,4 +1,4 @@
-﻿// Differential harness: tigr-cbor against github.com/fxamacker/cbor/v2.
+﻿// Differential harness: tigr_cbor against github.com/fxamacker/cbor/v2.
 // Usage: diffgo <workdir>   (reads cases.txt, cases_len.txt, edge.txt, edge_utf8.txt;
 // writes go_cases.txt, go_edge.txt, go_edge_utf8.txt).
 //

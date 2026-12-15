@@ -1,4 +1,4 @@
-﻿"""tigr-cbor: CBOR (RFC 8949) encoder and decoder over byte lists, built on the tigr-binformat value tree."""
+﻿"""tigr_cbor: CBOR (RFC 8949) encoder and decoder over byte lists, built on the tigr_binformat value tree."""
 
 from ._codec import ERR_OK, ERR_TRUNCATED, ERR_MALFORMED, ERR_DEPTH, ERR_UTF8, ERR_LIMIT, ERR_TRAILING, ERR_UNSUPPORTED, ERR_DUPLICATE_KEY, ERR_NOT_CANONICAL
 from ._codec import SORT_NONE, SORT_CORE, SORT_LEN_FIRST, DEFAULT_MAX_DEPTH, DEFAULT_MAX_BYTES, DEFAULT_MAX_ITEMS, error_name

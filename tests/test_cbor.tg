@@ -1,5 +1,5 @@
-﻿# Known-answer tests for tigr-cbor beyond RFC 8949 Appendix A (tests/test_appendix_a.tg).
-#   daomai run --path . --path ../tigr-binformat tests/test_cbor.tg
+﻿# Known-answer tests for tigr_cbor beyond RFC 8949 Appendix A (tests/test_appendix_a.tg).
+#   daomai run --path . --path ../tigr_binformat tests/test_cbor.tg
 import sys
 import tigr_cbor as cbor
 import tigr_binformat as bf
@@ -188,6 +188,6 @@ t.eq_int("length-first order validates with sort=SORT_LEN_FIRST", lf.err, 0)
 pre: cbor.CborDecoded = cbor.cbor_decode_prefix(bf.hex_to_bytes("ff1864f6"), 1)
 t.eq_int("prefix consumed", pre.consumed, 2)
 
-print("tigr-cbor: passed=" + str(t.passed) + " failed=" + str(t.failed))
+print("tigr_cbor: passed=" + str(t.passed) + " failed=" + str(t.failed))
 if t.failed != 0:
     sys.exit(1)

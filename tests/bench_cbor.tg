@@ -1,5 +1,5 @@
 ﻿# Throughput benchmark. Build and run:
-#   daomai build tests/bench_cbor.tg --path . --path ../tigr-binformat --release -o bench
+#   daomai build tests/bench_cbor.tg --path . --path ../tigr_binformat --release -o bench
 #   ./bench 200 encode (iterations, then encode|decode; MB/s = encoded size * iterations / seconds)
 import sys
 import tigr_cbor as cbor

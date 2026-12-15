@@ -1,4 +1,4 @@
-﻿# Builds and runs the CBOR differential harness: Tigr against Rust ciborium and Go fxamacker/cbor.
+# Builds and runs the CBOR differential harness: Tigr against Rust ciborium and Go fxamacker/cbor.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tests/diff/run_diff.ps1
 # Overrides: DAOMAI, CARGO, RUSTUP_HOME, CARGO_HOME, MINGW_BIN. Needs `go` on PATH.
 $ErrorActionPreference = 'Stop'
@@ -6,7 +6,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $module = (Resolve-Path (Join-Path $here '..\..')).Path
 $workspace = Split-Path -Parent $module
 $binformat = if ($env:BINFORMAT_PATH) { $env:BINFORMAT_PATH } else { Join-Path $workspace 'tigr_binformat' }
-$daomai = if ($env:DAOMAI) { $env:DAOMAI } else { 'e:\github\Tigr\work\release\v0.2.4\payload\daomai.exe' }
+$daomai = if ($env:DAOMAI) { $env:DAOMAI } else { 'daomai' }
 if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = 'e:\github\Tigr\work\rust\rustup' }
 if (-not $env:CARGO_HOME) { $env:CARGO_HOME = 'e:\github\Tigr\work\rust\cargo' }
 $cargo = if ($env:CARGO) { $env:CARGO } else { Join-Path $env:CARGO_HOME 'bin\cargo.exe' }

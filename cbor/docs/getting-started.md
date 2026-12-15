@@ -3,7 +3,7 @@
 ## Install
 
 ```
-daomai install tigr-binformat-0.2.1
+daomai install tigr_binformat-0.3.0
 daomai install tigr_cbor
 ```
 
