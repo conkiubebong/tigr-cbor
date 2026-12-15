@@ -4,15 +4,15 @@
 
 ```
 daomai install tigr-binformat-0.2.1
-daomai install tigr-cbor
+daomai install tigr_cbor
 ```
 
-`tigr-cbor` needs `tigr-binformat`, and installing does not pull dependencies.
+`tigr_cbor` needs `tigr_binformat`, and installing does not pull dependencies.
 
 To use a clone of the repository instead, pass both module folders:
 
 ```
-daomai run --path <tigr-cbor> --path <tigr-binformat> app.tg
+daomai run --path <tigr_cbor> --path <tigr_binformat> app.tg
 ```
 
 ## Imports

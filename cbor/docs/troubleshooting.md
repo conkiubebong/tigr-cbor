@@ -19,7 +19,7 @@
 
 ## Common surprises
 
-**`module not found: tigr_binformat`.** Installing `tigr-cbor` does not install its dependency. Run `daomai install tigr-binformat-0.2.1`, or add `--path <tigr-binformat>`.
+**`module not found: tigr_binformat`.** Installing `tigr_cbor` does not install its dependency. Run `daomai install tigr-binformat-0.2.1`, or add `--path <tigr_binformat>`.
 
 **`module not found: cbor`.** The installed v0.1.0 has only `tigr_cbor`.
 

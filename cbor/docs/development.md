@@ -15,16 +15,16 @@ See also the [module map](../MODULE_MAP.md).
 
 - Input and output are byte lists; the module does no I/O.
 - Errors are codes, not exceptions, as in the other modules of this family.
-- The value tree comes from `tigr-binformat`, so that it can be shared between codecs.
+- The value tree comes from `tigr_binformat`, so that it can be shared between codecs.
 - Well-formedness is checked, and lengths are validated before allocation.
 
 ## Tests
 
-Run from the repository root, with `tigr-binformat` next to it:
+Run from the repository root, with `tigr_binformat` next to it:
 
 ```sh
-daomai run --path . --path ../tigr-binformat tests/test_appendix_a.tg             # RFC 8949 Appendix A: 82 vectors
-daomai run --path . --path ../tigr-binformat tests/test_cbor.tg                   # 107 known-answer checks
+daomai run --path . --path ../tigr_binformat tests/test_appendix_a.tg             # RFC 8949 Appendix A: 82 vectors
+daomai run --path . --path ../tigr_binformat tests/test_cbor.tg                   # 107 known-answer checks
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/diff/run_diff.ps1       # differential
 ```
 
@@ -37,7 +37,7 @@ For Linux, build the known-answer tests with `--target linux-x64` and run them o
 ## Benchmark
 
 ```sh
-daomai build tests/bench_cbor.tg --path . --path ../tigr-binformat --release -o bench
+daomai build tests/bench_cbor.tg --path . --path ../tigr_binformat --release -o bench
 ./bench 200 encode
 ./bench 200 decode
 ```

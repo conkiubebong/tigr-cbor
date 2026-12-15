@@ -1,12 +1,12 @@
-# tigr-cbor
+# tigr_cbor
 
-CBOR (RFC 8949) encoder and decoder for Tigr over byte lists, with deterministic encoding, canonical-form validation, and limits on nesting depth and sizes. Values are the `Value` tree of `tigr-binformat`. Tested on Windows x64 and Linux x64.
+CBOR (RFC 8949) encoder and decoder for Tigr over byte lists, with deterministic encoding, canonical-form validation, and limits on nesting depth and sizes. Values are the `Value` tree of `tigr_binformat`. Tested on Windows x64 and Linux x64.
 
 ## Install
 
 ```
 daomai install tigr-binformat-0.2.1
-daomai install tigr-cbor
+daomai install tigr_cbor
 ```
 
 Installing does not pull dependencies, hence the first line.

@@ -2,7 +2,7 @@
 
 ## Capabilities
 
-Install `tigr-cbor` with `daomai install tigr-cbor` and import `tigr_cbor` (or `cbor`, from the release after v0.1.0). Depends on `tigr-binformat` v0.2.1. Verified on Windows x64 and Linux x64. See the [documentation](docs/README.md).
+Install `tigr_cbor` with `daomai install tigr_cbor` and import `tigr_cbor` (or `cbor`, from the release after v0.1.0). Depends on `tigr_binformat` v0.2.1. Verified on Windows x64 and Linux x64. See the [documentation](docs/README.md).
 
 | Task | Public API | Source |
 | --- | --- | --- |
@@ -20,4 +20,4 @@ Install `tigr-cbor` with `daomai install tigr-cbor` and import `tigr_cbor` (or `
 
 ## Dependencies
 
-- `tigr-binformat` v0.2.1: `tigr_cbor/_codec.tg` imports `tigr_binformat` (`Value` tree, big-endian integer helpers, IEEE conversions, UTF-8 validation). The notation and hex helpers used in the examples also come from it.
+- `tigr_binformat` v0.2.1: `tigr_cbor/_codec.tg` imports `tigr_binformat` (`Value` tree, big-endian integer helpers, IEEE conversions, UTF-8 validation). The notation and hex helpers used in the examples also come from it.

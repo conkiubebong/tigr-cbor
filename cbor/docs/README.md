@@ -1,4 +1,4 @@
-# tigr-cbor documentation
+# tigr_cbor documentation
 
 CBOR (RFC 8949) encoder and decoder over byte lists (`list[int]`, values 0 to 255).
 
