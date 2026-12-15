@@ -4,8 +4,16 @@
   "summary": "CBOR (RFC 8949) encoder and decoder over byte lists with deterministic encoding, canonical validation and depth and size limits.",
   "domain": "data-formats",
   "use_when": "Encode or decode CBOR, including deterministic form; install tigr_binformat first since it supplies the value tree.",
-  "keywords": ["cbor", "rfc 8949", "deterministic", "canonical", "binary json", "serialization", "cose"],
-  "latest": "v0.2.0",
+  "keywords": [
+    "cbor",
+    "rfc 8949",
+    "deterministic",
+    "canonical",
+    "binary json",
+    "serialization",
+    "cose"
+  ],
+  "latest": "v0.2.1",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-cbor/releases/download/v0.1.0/tigr-cbor-v0.1.0.zip",
@@ -21,6 +29,14 @@
       "date": "2026-12-15",
       "dependencies": {
         "tigr_binformat": "v0.3.0"
+      }
+    },
+    "v0.2.1": {
+      "url": "https://github.com/conkiubebong/tigr_cbor/releases/download/v0.2.1/tigr_cbor-v0.2.1.zip",
+      "sha256": "a683738dfa849add6bc3c031f5d954d51ffb6e62f7c62c5f8830c56e2a763cd3",
+      "date": "2026-12-15",
+      "dependencies": {
+        "tigr_binformat": "v0.3.1"
       }
     }
   },
