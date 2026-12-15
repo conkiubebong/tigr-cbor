@@ -1,7 +1,7 @@
 {
   "name": "tigr_cbor",
   "description": "CBOR (RFC 8949) encoder and decoder over byte lists with deterministic encoding and bounded depth and sizes.",
-  "latest": "v0.1.0",
+  "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-cbor/releases/download/v0.1.0/tigr-cbor-v0.1.0.zip",
@@ -10,6 +10,14 @@
       "dependencies": {
         "tigr-binformat": "v0.2.1"
       }
+    },
+    "v0.2.0": {
+      "url": "https://github.com/conkiubebong/tigr_cbor/releases/download/v0.2.0/tigr_cbor-v0.2.0.zip",
+      "sha256": "6528a1cae40913e847ca25b38b9a51506a15f85215ddf895c272f04945924995",
+      "date": "2026-12-15",
+      "dependencies": {
+        "tigr_binformat": "v0.3.0"
+      }
     }
   },
   "imports": [
@@ -17,7 +25,6 @@
     "tigr_cbor"
   ],
   "verified_targets": [
-    "windows-x64",
-    "linux-x64"
+    "windows-x64"
   ]
 }
